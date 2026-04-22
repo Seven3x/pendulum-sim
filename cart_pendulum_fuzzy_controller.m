@@ -20,18 +20,24 @@ function [a_cmd, debug] = cart_pendulum_fuzzy_controller(e_x, de_x, e_theta_eq, 
 
     p = default_params(a_sat);
 
-    % 外环：位置误差 -> 摆角参考
+    % 外环：以很保守的方式重新接回。
+    % 目标不是立刻做强位置跟踪，而是在不破坏稳摆的前提下缓慢回位。
     ex_n = sat(e_x / p.x_err_scale, 1.0);
     dex_n = sat(de_x / p.x_rate_scale, 1.0);
     theta_ref_unit = fuzzy_pd_core(ex_n, dex_n, p.outer_rule_table, p.output_singletons);
-    theta_ref = p.theta_ref_max * theta_ref_unit;
+    % 外环极性单独控制。当前数据表明位置环方向与回位目标相反，
+    % 因此这里对参考倾角做一次极性翻转。
+    theta_ref = p.theta_ref_polarity * p.theta_ref_max * theta_ref_unit;
+    if abs(e_x) < p.x_deadzone && abs(de_x) < p.x_rate_deadzone
+        theta_ref = 0.0;
+    end
 
     % 内环：摆角误差 -> 加速度命令
     e_theta_inner = theta_ref + e_theta_eq;
     etheta_n = sat(e_theta_inner / p.theta_err_scale, 1.0);
     detheta_n = sat(de_theta_eq / p.theta_rate_scale, 1.0);
     a_unit = fuzzy_pd_core(etheta_n, detheta_n, p.inner_rule_table, p.output_singletons);
-    a_cmd = sat(p.accel_gain * a_unit, a_sat);
+    a_cmd = sat(p.accel_polarity * p.accel_gain * a_unit, a_sat);
 
     if nargout > 1
         debug = struct( ...
@@ -46,14 +52,20 @@ function [a_cmd, debug] = cart_pendulum_fuzzy_controller(e_x, de_x, e_theta_eq, 
 end
 
 function p = default_params(a_sat)
-    p.x_err_scale = 0.05;
-    p.x_rate_scale = 0.30;
-    p.theta_err_scale = deg2rad(8.0);
-    p.theta_rate_scale = deg2rad(60.0);
+    % 当前仓库里，这组外环参数是已验证的更优基线：
+    % 能维持稳摆，同时 10 s 内的位置回归明显好于更激进的版本。
+    p.x_err_scale = 0.30;
+    p.x_rate_scale = 1.00;
+    p.x_deadzone = 0.003;
+    p.x_rate_deadzone = 0.03;
+    p.theta_err_scale = deg2rad(4.0);
+    p.theta_rate_scale = deg2rad(35.0);
 
-    % 外环只给小角度参考，避免位置环过激把摆先打翻。
-    p.theta_ref_max = deg2rad(6.0);
+    % 位置环只允许给一个很小的参考摆角，避免重新把系统推入失稳。
+    p.theta_ref_max = deg2rad(1.20);
+    p.theta_ref_polarity = -1.0;
     p.accel_gain = a_sat;
+    p.accel_polarity = 1.0;
 
     % 7 个语言变量：NB NM NS Z PS PM PB
     p.output_singletons = [-1.0 -0.66 -0.33 0 0.33 0.66 1.0];
