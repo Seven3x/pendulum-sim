@@ -172,24 +172,53 @@ a_{cmd} = K_x e_x + K_{xd} \dot{e}_x + K_a e_\theta + K_{ad}\dot{e}_\theta
 
 你现在先在本地仿真调 fuzzy，最省事的接法是：
 
-### 方案 A：单控制器四输入
-输入：
-- `e_x`
-- `de_x`
-- `e_theta`
-- `de_theta`
+### 当前工程里的 fuzzy 实现
 
-输出：
-- `a_cmd`
+仓库现在已经补上一版**双环 fuzzy 初始实现**，入口文件是：
 
-优点是最像“直接替换 LQR”。
+- `cart_pendulum_fuzzy_controller.m`
 
-### 方案 B：双环模糊（更推荐）
+控制思路是：
+
 - 外环：`e_x, de_x -> theta_ref_small`
-- 内环：`e_theta, de_theta -> a_cmd`
+- 内环：`theta_ref_small` 与当前 `theta_small` 合成误差，再输出 `a_cmd`
 
-但这会改你当前结构更多一点。  
-所以这份脚本先给你做的是**单控制器接口框架**，方便直接替换 LQR。
+之所以这样做，是因为倒立摆里“稳摆”和“挪车”本来就是两个强弱不同的目标。  
+直接做单个四输入 fuzzy 虽然形式上更像“替换 LQR”，但初始规则通常更难调。
+
+当前 `build_cart_pendulum_fuzzy_sim.m` 生成的 `Fuzzy_Controller` 已经不再是零输出占位，而是会调用：
+
+```matlab
+cart_pendulum_fuzzy_controller(e_x, de_x, e_theta, de_theta, a_sat)
+```
+
+这版实现**不依赖 Fuzzy Logic Toolbox**，适合先在本地把闭环方向跑通。
+
+### 如何先试起来
+
+1. 生成/刷新 Simulink 模型
+
+```matlab
+build_cart_pendulum_fuzzy_sim
+```
+
+2. 在 `Controller` 子系统中把 `Manual Switch` 切到 Fuzzy 分支
+
+3. 直接运行模型，先看小扰动稳摆是否成立
+
+4. 若想先不跑 Simulink，也可以直接执行：
+
+```matlab
+demo_cart_pendulum_fuzzy_compare
+```
+
+它会对比截图 LQR 和当前双环 fuzzy 的响应。
+
+### 后面上实验台前建议做的事
+
+1. 先把 `x_err_scale / x_rate_scale / theta_err_scale / theta_rate_scale` 调到与你台架量级一致  
+2. 再逐步放大 `theta_ref_max`，不要一开始就让位置环给太大摆角参考  
+3. 等本地仿真够稳后，再考虑把 `Interpreted MATLAB Fcn` 换成 `MATLAB Function` 或 FIS 模块，用于更稳妥的实时部署
 
 ---
 

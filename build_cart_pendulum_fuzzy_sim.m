@@ -63,7 +63,10 @@ function build_cart_pendulum_fuzzy_sim()
     % 其它仿真参数
     x_ref_step = 0.02;              % m
     x_ref_step_time = 1.0;          % s
+    angle_ref = pi;                 % 与试验台一致：直立点绝对角度参考为 pi
     a_sat = 2.0;                    % 加速度限幅，可自行改
+    disturb_amp = 0.0;              % 顶层扰动叠加，默认关闭
+    disturb_freq = 1.0;             % rad/s
     theta0_deg = 3.0;               % 初始角度扰动（相对直立平衡点）
     theta0 = deg2rad(theta0_deg);   % rad
 
@@ -90,7 +93,10 @@ function build_cart_pendulum_fuzzy_sim()
 
     assignin('base', 'x_ref_step', x_ref_step);
     assignin('base', 'x_ref_step_time', x_ref_step_time);
+    assignin('base', 'angle_ref', angle_ref);
     assignin('base', 'a_sat', a_sat);
+    assignin('base', 'disturb_amp', disturb_amp);
+    assignin('base', 'disturb_freq', disturb_freq);
     assignin('base', 'theta0', theta0);
 
     % ====== 新建模型 ======
@@ -105,20 +111,35 @@ function build_cart_pendulum_fuzzy_sim()
         'SignalLoggingName', 'logsout');
 
     % ====== 顶层块布局 ======
-    % x_ref
+    % Pos Ref
     add_block('simulink/Sources/Step', [mdl '/Step_x_ref'], ...
         'Position', [40 80 100 110], ...
         'Time', 'x_ref_step_time', ...
         'Before', '0', ...
         'After', 'x_ref_step');
 
+    % Angle Ref = pi
+    add_block('simulink/Sources/Constant', [mdl '/Angle_Ref'], ...
+        'Position', [40 150 100 180], ...
+        'Value', 'angle_ref');
+
     % Controller 子系统
     add_block('simulink/Ports & Subsystems/Subsystem', [mdl '/Controller'], ...
-        'Position', [180 35 520 240]);
+        'Position', [180 35 560 270]);
 
     % Plant 子系统
     add_block('simulink/Ports & Subsystems/Subsystem', [mdl '/Plant_Accel_Input'], ...
-        'Position', [620 35 920 250]);
+        'Position', [700 35 980 220]);
+
+    % 与实验台顶层一致：控制器输出与扰动相加后再送入 Plant/Real Control
+    add_block('simulink/Sources/Sine Wave', [mdl '/Sine_Disturbance'], ...
+        'Position', [595 120 655 150], ...
+        'Amplitude', 'disturb_amp', ...
+        'Frequency', 'disturb_freq');
+
+    add_block('simulink/Math Operations/Sum', [mdl '/Sum_Acc'], ...
+        'Position', [645 72 665 148], ...
+        'Inputs', '++');
 
     % 监视输出 Mux
     add_block('simulink/Signal Routing/Mux', [mdl '/Mux_Scope'], ...
@@ -144,38 +165,40 @@ function build_cart_pendulum_fuzzy_sim()
         'VariableName', 'a_cmd_out', ...
         'SaveFormat', 'StructureWithTime');
 
-    % ====== 连接 Controller 和 Plant ======
-    add_line(mdl, 'Step_x_ref/1', 'Controller/1', 'autorouting', 'on');
-    add_line(mdl, 'Controller/1', 'Plant_Accel_Input/1', 'autorouting', 'on');
-
-    % Plant outputs: x / xdot / theta_small / thetadot / theta_abs
-    add_line(mdl, 'Plant_Accel_Input/1', 'Controller/2', 'autorouting', 'on');  % x
-    add_line(mdl, 'Plant_Accel_Input/2', 'Controller/3', 'autorouting', 'on');  % xdot
-    add_line(mdl, 'Plant_Accel_Input/3', 'Controller/4', 'autorouting', 'on');  % theta_small
-    add_line(mdl, 'Plant_Accel_Input/4', 'Controller/5', 'autorouting', 'on');  % thetadot
-
-    add_line(mdl, 'Plant_Accel_Input/1', 'Mux_Scope/1', 'autorouting', 'on');   % x
-    add_line(mdl, 'Plant_Accel_Input/5', 'Mux_Scope/2', 'autorouting', 'on');   % theta_abs
-    add_line(mdl, 'Plant_Accel_Input/3', 'Mux_Scope/3', 'autorouting', 'on');   % theta_small
-    add_line(mdl, 'Controller/1',        'Mux_Scope/4', 'autorouting', 'on');   % a_cmd
-
-    add_line(mdl, 'Mux_Scope/1', 'Scope_Main/1', 'autorouting', 'on');
-    add_line(mdl, 'Plant_Accel_Input/1', 'ToWs_x/1', 'autorouting', 'on');
-    add_line(mdl, 'Plant_Accel_Input/5', 'ToWs_theta_abs/1', 'autorouting', 'on');
-    add_line(mdl, 'Controller/1', 'ToWs_a_cmd/1', 'autorouting', 'on');
-
     % ====== 构建 Plant 子系统 ======
     build_plant_subsystem(mdl);
 
     % ====== 构建 Controller 子系统 ======
     build_controller_subsystem(mdl);
 
+    % ====== 连接 Controller 和 Plant ======
+    add_line(mdl, 'Step_x_ref/1', 'Controller/1', 'autorouting', 'on');
+    add_line(mdl, 'Angle_Ref/1', 'Controller/2', 'autorouting', 'on');
+
+    add_line(mdl, 'Controller/1', 'Sum_Acc/1', 'autorouting', 'on');
+    add_line(mdl, 'Sine_Disturbance/1', 'Sum_Acc/2', 'autorouting', 'on');
+    add_line(mdl, 'Sum_Acc/1', 'Plant_Accel_Input/1', 'autorouting', 'on');
+
+    % Plant outward interface: Pos / Angle
+    add_line(mdl, 'Plant_Accel_Input/1', 'Controller/3', 'autorouting', 'on');  % Pos
+    add_line(mdl, 'Plant_Accel_Input/2', 'Controller/4', 'autorouting', 'on');  % Angle abs
+
+    add_line(mdl, 'Plant_Accel_Input/1', 'Mux_Scope/1', 'autorouting', 'on');   % Pos
+    add_line(mdl, 'Plant_Accel_Input/2', 'Mux_Scope/2', 'autorouting', 'on');   % Angle abs
+    add_line(mdl, 'Controller/2',        'Mux_Scope/3', 'autorouting', 'on');   % e_theta_wrap
+    add_line(mdl, 'Sum_Acc/1',           'Mux_Scope/4', 'autorouting', 'on');   % Acc
+
+    add_line(mdl, 'Mux_Scope/1', 'Scope_Main/1', 'autorouting', 'on');
+    add_line(mdl, 'Plant_Accel_Input/1', 'ToWs_x/1', 'autorouting', 'on');
+    add_line(mdl, 'Plant_Accel_Input/2', 'ToWs_theta_abs/1', 'autorouting', 'on');
+    add_line(mdl, 'Sum_Acc/1', 'ToWs_a_cmd/1', 'autorouting', 'on');
+
     % ====== 保存并打开 ======
     save_system(mdl);
     open_system(mdl);
 
     disp('已生成模型: cart_pendulum_fuzzy_sim.slx');
-    disp('默认使用 LQR 分支。你可以打开 Controller/Fuzzy_Controller 后替换成自己的模糊控制器。');
+    disp('默认仍使用 LQR 分支；模型接口已对齐到 Pos Ref / Angle Ref / Pos / Angle / Acc。');
 end
 
 
@@ -189,7 +212,7 @@ function build_plant_subsystem(mdl)
     add_block('simulink/Sources/In1', [plant '/a_cmd'], ...
         'Position', [35 88 65 102]);
 
-    % State-Space: 输出完整状态 [x xdot theta_small thetadot]^T
+    % State-Space: 内部仍使用加速度输入状态空间 [x xdot theta_small thetadot]^T
     add_block('simulink/Continuous/State-Space', [plant '/StateSpace_Accel'], ...
         'Position', [110 60 280 130], ...
         'A', 'A_acc', ...
@@ -207,28 +230,18 @@ function build_plant_subsystem(mdl)
         'Position', [390 140 455 170], ...
         'Bias', 'pi');
 
-    % Outports
-    add_block('simulink/Sinks/Out1', [plant '/x'], ...
-        'Position', [520 30 550 44]);
-    add_block('simulink/Sinks/Out1', [plant '/xdot'], ...
+    % 对外接口与试验台一致：输出 Pos 和 Angle(abs)
+    add_block('simulink/Sinks/Out1', [plant '/Pos'], ...
         'Position', [520 70 550 84]);
-    add_block('simulink/Sinks/Out1', [plant '/theta_small'], ...
-        'Position', [520 110 550 124]);
-    add_block('simulink/Sinks/Out1', [plant '/thetadot'], ...
+    add_block('simulink/Sinks/Out1', [plant '/Angle'], ...
         'Position', [520 150 550 164]);
-    add_block('simulink/Sinks/Out1', [plant '/theta_abs'], ...
-        'Position', [520 190 550 204]);
 
     add_line(plant, 'a_cmd/1', 'StateSpace_Accel/1', 'autorouting', 'on');
     add_line(plant, 'StateSpace_Accel/1', 'Demux_state/1', 'autorouting', 'on');
 
-    add_line(plant, 'Demux_state/1', 'x/1', 'autorouting', 'on');
-    add_line(plant, 'Demux_state/2', 'xdot/1', 'autorouting', 'on');
-    add_line(plant, 'Demux_state/3', 'theta_small/1', 'autorouting', 'on');
-    add_line(plant, 'Demux_state/4', 'thetadot/1', 'autorouting', 'on');
-
+    add_line(plant, 'Demux_state/1', 'Pos/1', 'autorouting', 'on');
     add_line(plant, 'Demux_state/3', 'Add_pi/1', 'autorouting', 'on');
-    add_line(plant, 'Add_pi/1', 'theta_abs/1', 'autorouting', 'on');
+    add_line(plant, 'Add_pi/1', 'Angle/1', 'autorouting', 'on');
 end
 
 
@@ -239,88 +252,90 @@ function build_controller_subsystem(mdl)
     Simulink.SubSystem.deleteContents(ctrl);
 
     % ====== Inports ======
-    add_block('simulink/Sources/In1', [ctrl '/x_ref'], ...
+    add_block('simulink/Sources/In1', [ctrl '/Pos_Ref'], ...
         'Position', [30 30 60 44]);
-    add_block('simulink/Sources/In1', [ctrl '/x'], ...
+    add_block('simulink/Sources/In1', [ctrl '/Angle_Ref'], ...
         'Position', [30 70 60 84]);
-    add_block('simulink/Sources/In1', [ctrl '/xdot'], ...
+    add_block('simulink/Sources/In1', [ctrl '/Pos'], ...
         'Position', [30 110 60 124]);
-    add_block('simulink/Sources/In1', [ctrl '/theta_small'], ...
+    add_block('simulink/Sources/In1', [ctrl '/Angle'], ...
         'Position', [30 150 60 164]);
-    add_block('simulink/Sources/In1', [ctrl '/thetadot'], ...
-        'Position', [30 190 60 204]);
 
-    % ====== 误差计算 ======
-    % ex = x_ref - x
-    add_block('simulink/Math Operations/Sum', [ctrl '/Sum_ex'], ...
+    % 位置误差 e_x = Pos Ref - Pos
+    add_block('simulink/Math Operations/Sum', [ctrl '/Sum_e_pos'], ...
         'Position', [100 28 120 86], ...
         'Inputs', '+-');
 
-    % de_x = -xdot
-    add_block('simulink/Math Operations/Gain', [ctrl '/Gain_dex'], ...
-        'Position', [100 105 150 129], ...
-        'Gain', '-1');
+    add_block('simulink/Continuous/Derivative', [ctrl '/Derivative_e_pos'], ...
+        'Position', [150 25 200 55]);
 
-    % e_theta = -theta_small   (因为 theta_small = phi_abs - pi, 平衡点参考是 0)
-    add_block('simulink/Math Operations/Gain', [ctrl '/Gain_etheta'], ...
-        'Position', [100 145 150 169], ...
-        'Gain', '-1');
+    % 角度误差 e_theta_raw = Angle Ref - Angle
+    add_block('simulink/Math Operations/Sum', [ctrl '/Sum_e_angle_raw'], ...
+        'Position', [100 128 120 186], ...
+        'Inputs', '+-');
 
-    % de_theta = -thetadot
-    add_block('simulink/Math Operations/Gain', [ctrl '/Gain_detheta'], ...
-        'Position', [100 185 150 209], ...
-        'Gain', '-1');
+    add_block('simulink/User-Defined Functions/Interpreted MATLAB Fcn', ...
+        [ctrl '/WrapToPi'], ...
+        'Position', [150 135 250 165], ...
+        'MATLABFcn', 'atan2(sin(u),cos(u))');
+
+    add_block('simulink/Continuous/Derivative', [ctrl '/Derivative_e_angle'], ...
+        'Position', [280 135 330 165]);
 
     % ====== LQR 分支 ======
     add_block('simulink/Signal Routing/Mux', [ctrl '/Mux_LQR'], ...
-        'Position', [190 55 195 185], ...
+        'Position', [360 55 365 185], ...
         'Inputs', '4');
 
     add_block('simulink/Math Operations/Gain', [ctrl '/LQR_from_screenshot'], ...
-        'Position', [235 95 335 145], ...
+        'Position', [405 95 505 145], ...
         'Gain', '[Kx Kxd Ka Kad]', ...
         'Multiplication', 'Matrix(K*u)');
 
-    % ====== Fuzzy 分支（占位）======
+    % ====== Fuzzy 分支 ======
     add_block('simulink/Ports & Subsystems/Subsystem', [ctrl '/Fuzzy_Controller'], ...
-        'Position', [235 170 395 260]);
+        'Position', [405 170 565 260]);
 
     build_fuzzy_stub(ctrl);
 
     % ====== 手动切换 ======
     add_block('simulink/Signal Routing/Manual Switch', [ctrl '/Switch_LQR_Fuzzy'], ...
-        'Position', [445 130 475 160]);
+        'Position', [615 130 645 160]);
 
     % 限幅
     add_block('simulink/Discontinuities/Saturation', [ctrl '/Saturation_a'], ...
-        'Position', [520 128 585 162], ...
+        'Position', [690 128 755 162], ...
         'UpperLimit', 'a_sat', ...
         'LowerLimit', '-a_sat');
 
-    % Outport
+    % Outports
     add_block('simulink/Sinks/Out1', [ctrl '/a_cmd'], ...
-        'Position', [640 138 670 152]);
+        'Position', [810 138 840 152]);
+    add_block('simulink/Sinks/Out1', [ctrl '/e_theta_wrap'], ...
+        'Position', [810 208 840 222]);
 
     % ====== 连接线 ======
-    add_line(ctrl, 'x_ref/1', 'Sum_ex/1', 'autorouting', 'on');
-    add_line(ctrl, 'x/1',     'Sum_ex/2', 'autorouting', 'on');
+    add_line(ctrl, 'Pos_Ref/1', 'Sum_e_pos/1', 'autorouting', 'on');
+    add_line(ctrl, 'Pos/1',     'Sum_e_pos/2', 'autorouting', 'on');
+    add_line(ctrl, 'Sum_e_pos/1', 'Derivative_e_pos/1', 'autorouting', 'on');
 
-    add_line(ctrl, 'xdot/1',       'Gain_dex/1',    'autorouting', 'on');
-    add_line(ctrl, 'theta_small/1','Gain_etheta/1', 'autorouting', 'on');
-    add_line(ctrl, 'thetadot/1',   'Gain_detheta/1','autorouting', 'on');
+    add_line(ctrl, 'Angle_Ref/1', 'Sum_e_angle_raw/1', 'autorouting', 'on');
+    add_line(ctrl, 'Angle/1',     'Sum_e_angle_raw/2', 'autorouting', 'on');
+    add_line(ctrl, 'Sum_e_angle_raw/1', 'WrapToPi/1', 'autorouting', 'on');
+    add_line(ctrl, 'WrapToPi/1', 'Derivative_e_angle/1', 'autorouting', 'on');
 
-    add_line(ctrl, 'Sum_ex/1',       'Mux_LQR/1', 'autorouting', 'on');
-    add_line(ctrl, 'Gain_dex/1',     'Mux_LQR/2', 'autorouting', 'on');
-    add_line(ctrl, 'Gain_etheta/1',  'Mux_LQR/3', 'autorouting', 'on');
-    add_line(ctrl, 'Gain_detheta/1', 'Mux_LQR/4', 'autorouting', 'on');
+    add_line(ctrl, 'Sum_e_pos/1',         'Mux_LQR/1', 'autorouting', 'on');
+    add_line(ctrl, 'Derivative_e_pos/1',  'Mux_LQR/2', 'autorouting', 'on');
+    add_line(ctrl, 'WrapToPi/1',          'Mux_LQR/3', 'autorouting', 'on');
+    add_line(ctrl, 'Derivative_e_angle/1','Mux_LQR/4', 'autorouting', 'on');
 
     add_line(ctrl, 'Mux_LQR/1', 'LQR_from_screenshot/1', 'autorouting', 'on');
 
     % 同样把四个误差信号送入 Fuzzy 分支
-    add_line(ctrl, 'Sum_ex/1',       'Fuzzy_Controller/1', 'autorouting', 'on');
-    add_line(ctrl, 'Gain_dex/1',     'Fuzzy_Controller/2', 'autorouting', 'on');
-    add_line(ctrl, 'Gain_etheta/1',  'Fuzzy_Controller/3', 'autorouting', 'on');
-    add_line(ctrl, 'Gain_detheta/1', 'Fuzzy_Controller/4', 'autorouting', 'on');
+    add_line(ctrl, 'Sum_e_pos/1',         'Fuzzy_Controller/1', 'autorouting', 'on');
+    add_line(ctrl, 'Derivative_e_pos/1',  'Fuzzy_Controller/2', 'autorouting', 'on');
+    add_line(ctrl, 'WrapToPi/1',          'Fuzzy_Controller/3', 'autorouting', 'on');
+    add_line(ctrl, 'Derivative_e_angle/1','Fuzzy_Controller/4', 'autorouting', 'on');
 
     % 手动切换：默认上端/下端取决于点击状态，生成后请手动确认
     add_line(ctrl, 'LQR_from_screenshot/1', 'Switch_LQR_Fuzzy/1', 'autorouting', 'on');
@@ -328,6 +343,7 @@ function build_controller_subsystem(mdl)
 
     add_line(ctrl, 'Switch_LQR_Fuzzy/1', 'Saturation_a/1', 'autorouting', 'on');
     add_line(ctrl, 'Saturation_a/1', 'a_cmd/1', 'autorouting', 'on');
+    add_line(ctrl, 'WrapToPi/1', 'e_theta_wrap/1', 'autorouting', 'on');
 end
 
 
@@ -347,18 +363,24 @@ function build_fuzzy_stub(ctrl)
     add_block('simulink/Sources/In1', [fuzzy '/de_theta'], ...
         'Position', [30 150 60 164]);
 
-    % 这里先放一个“零输出”占位，方便你后面直接替换成 Fuzzy Logic Controller
-    add_block('simulink/Sources/Constant', [fuzzy '/TODO_replace_with_fuzzy'], ...
-        'Position', [120 85 190 115], ...
-        'Value', '0');
+    add_block('simulink/Signal Routing/Mux', [fuzzy '/Mux_fuzzy_input'], ...
+        'Position', [100 47 105 157], ...
+        'Inputs', '4');
 
-    % 备注
-    add_block('simulink/Signal Attributes/Signal Specification', [fuzzy '/Placeholder'], ...
-        'Position', [230 85 280 115]);
+    % 这里用 Interpreted MATLAB Fcn 先把控制器真正接入模型。
+    % 后续若需要部署到实验台实时执行，可再替换为 MATLAB Function / FIS 模块。
+    add_block('simulink/User-Defined Functions/Interpreted MATLAB Fcn', ...
+        [fuzzy '/InterpretedFuzzyController'], ...
+        'Position', [145 85 280 115], ...
+        'MATLABFcn', 'cart_pendulum_fuzzy_controller(u(1),u(2),u(3),u(4),a_sat)');
 
     add_block('simulink/Sinks/Out1', [fuzzy '/a_cmd'], ...
         'Position', [320 92 350 106]);
 
-    add_line(fuzzy, 'TODO_replace_with_fuzzy/1', 'Placeholder/1', 'autorouting', 'on');
-    add_line(fuzzy, 'Placeholder/1', 'a_cmd/1', 'autorouting', 'on');
+    add_line(fuzzy, 'e_x/1', 'Mux_fuzzy_input/1', 'autorouting', 'on');
+    add_line(fuzzy, 'de_x/1', 'Mux_fuzzy_input/2', 'autorouting', 'on');
+    add_line(fuzzy, 'e_theta/1', 'Mux_fuzzy_input/3', 'autorouting', 'on');
+    add_line(fuzzy, 'de_theta/1', 'Mux_fuzzy_input/4', 'autorouting', 'on');
+    add_line(fuzzy, 'Mux_fuzzy_input/1', 'InterpretedFuzzyController/1', 'autorouting', 'on');
+    add_line(fuzzy, 'InterpretedFuzzyController/1', 'a_cmd/1', 'autorouting', 'on');
 end
